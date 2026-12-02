@@ -3,7 +3,10 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { requireUser } from "./auth";
-import { encrypt } from "./crypto";
+import { decrypt, encrypt } from "./crypto";
+import { sendEmail } from "./email";
+import { splitEmails } from "./emails";
+import { whatsappNumber } from "./reminders";
 import { LOCAL_PART_RE, suggestLocalPart } from "./mailbox-names";
 import { addMailbox, generatePassword, mailboxExists, mailcowConfig, MailcowError, removeMailbox, setMailboxPassword } from "./mailcow";
 
@@ -18,6 +21,8 @@ export type MailboxList =
       domain: string;
       webmail: string;
       client_name: string | null;
+      phone: string | null; // WhatsApp del cliente (de su contacto), para mandarle los accesos
+      client_emails: string[]; // correos del cliente, por si también se le mandan por correo
       suggestion: string; // usuario propuesto con el nombre del cliente (ya con distintivo si hace falta)
       items: MailboxRow[];
       client_others: string[]; // otros correos del mismo cliente (en otras suscripciones)
@@ -44,11 +49,18 @@ async function log(supabase: Db, action: string, id: string | null, detail: stri
 }
 
 async function subscriptionClient(supabase: Db, subscriptionId: string) {
-  const { data, error } = await supabase.from("subscriptions").select("id, client_id, client:clients(id,name)").eq("id", subscriptionId).maybeSingle();
+  const { data, error } = await supabase.from("subscriptions").select("id, client_id, email_enc, client:clients(id,name,contact_enc)").eq("id", subscriptionId).maybeSingle();
   if (error) throw new Error(error.message);
   if (!data) throw new Error("No se encontró la suscripción.");
-  const client = (Array.isArray(data.client) ? data.client[0] : data.client) as { id: string; name: string } | null;
-  return { client_id: (data.client_id as string | null) ?? null, client_name: client?.name ?? null };
+  const client = (Array.isArray(data.client) ? data.client[0] : data.client) as { id: string; name: string; contact_enc: string | null } | null;
+  const contact = client ? decrypt(client.contact_enc) : null;
+  const contactEmails = contact?.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi) ?? [];
+  return {
+    client_id: (data.client_id as string | null) ?? null,
+    client_name: client?.name ?? null,
+    phone: whatsappNumber(contact),
+    client_emails: [...new Set([...splitEmails(decrypt(data.email_enc as string | null)), ...contactEmails.map((e) => e.toLowerCase())])],
+  };
 }
 
 /** Correos generados para una suscripción, más el usuario sugerido para el siguiente. */
@@ -57,7 +69,7 @@ export async function listMailboxes(subscriptionId: string): Promise<MailboxList
   const { supabase, isOwner } = await requireUser();
   const cfg = mailcowConfig();
   try {
-    const { client_id, client_name } = await subscriptionClient(supabase, subscriptionId);
+    const { client_id, client_name, phone, client_emails } = await subscriptionClient(supabase, subscriptionId);
     const { data, error } = await supabase.from("mailboxes").select("id, address, created_at, password_enc, subscription_id, client_id").order("created_at", { ascending: true });
     if (error) return { ok: false, error: dbMessage(error.message) };
     const rows = data ?? [];
@@ -69,6 +81,8 @@ export async function listMailboxes(subscriptionId: string): Promise<MailboxList
       domain: cfg.domain,
       webmail: cfg.webmail,
       client_name,
+      phone,
+      client_emails,
       suggestion: suggestLocalPart(client_name, rows.map((r) => r.address as string)),
       items: rows
         .filter((r) => r.subscription_id === subscriptionId)
@@ -185,4 +199,24 @@ export async function deleteMailbox(id: string): Promise<{ ok: boolean; error?: 
   } catch (err) {
     return { ok: false, error: message(err) };
   }
+}
+
+/** Opcional: manda al cliente, por correo, el mismo mensaje de accesos que se arma para WhatsApp. */
+export async function emailMailboxAccess(id: string, to: string, text: string): Promise<{ ok: boolean; error?: string }> {
+  if (!z.uuid().safeParse(id).success) return { ok: false, error: "Identificador inválido." };
+  const dest = z.email("Correo de destino inválido.").safeParse(to.trim().toLowerCase());
+  if (!dest.success) return { ok: false, error: dest.error.issues[0].message };
+  const body = text.trim();
+  if (!body || body.length > 2000) return { ok: false, error: "El mensaje está vacío o es demasiado largo." };
+  const { supabase, isOwner } = await requireUser();
+  if (!isOwner) return { ok: false, error: OWNER_ONLY };
+  const { data, error } = await supabase.from("mailboxes").select("id, address").eq("id", id).maybeSingle();
+  if (error) return { ok: false, error: dbMessage(error.message) };
+  if (!data) return { ok: false, error: "No se encontró el correo." };
+  const esc = (v: string) => v.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] as string);
+  const html = `<div style="font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;font-size:15px;line-height:1.6;color:#0f172a;white-space:pre-wrap">${esc(body)}</div>`;
+  const res = await sendEmail(dest.data, "Accesos de tu correo · PGPM MEX", html, body);
+  if (!res.ok) return { ok: false, error: res.error };
+  await log(supabase, "remind", id, `${data.address} → ${dest.data}`);
+  return { ok: true };
 }

@@ -1,12 +1,14 @@
 "use client";
 
-import { Check, Copy, KeyRound, Loader2, Mail, Trash2 } from "lucide-react";
+import { Check, Copy, KeyRound, Loader2, Mail, MessageCircle, Send, Trash2 } from "lucide-react";
 import { useEffect, useState, useTransition } from "react";
-import { createMailbox, deleteMailbox, listMailboxes, resetMailboxPassword, type MailboxList, type MailboxResult } from "@/lib/mailbox-actions";
+import { revealSecret } from "@/lib/actions";
+import { createMailbox, deleteMailbox, emailMailboxAccess, listMailboxes, resetMailboxPassword, type MailboxList, type MailboxResult } from "@/lib/mailbox-actions";
+import { whatsappLink } from "@/lib/reminders";
 import { fmtDate } from "@/lib/format";
 import { Button } from "@/components/ui/Button";
 import { ConfirmDialog, Dialog } from "@/components/ui/Dialog";
-import { Field, Input } from "@/components/ui/Fields";
+import { Field, Input, Textarea } from "@/components/ui/Fields";
 import { SecretField } from "@/components/ui/SecretField";
 
 type Loaded = Extract<MailboxList, { ok: true }>;
@@ -32,6 +34,11 @@ export function MailboxDialog({
   const [password, setPassword] = useState("");
   const [fresh, setFresh] = useState<Created | null>(null);
   const [copied, setCopied] = useState(false);
+  // Mensaje listo para mandar al cliente (se puede editar antes de enviarlo).
+  const [msg, setMsg] = useState("");
+  const [byEmail, setByEmail] = useState(false);
+  const [emailTo, setEmailTo] = useState("");
+  const [emailSent, setEmailSent] = useState<string | null>(null);
   const [removing, setRemoving] = useState<{ id: string; address: string } | null>(null);
   const [pending, start] = useTransition();
 
@@ -55,10 +62,27 @@ export function MailboxDialog({
     };
   }, [subscriptionId]);
 
-  const accessText = (c: Created) => [`Correo: ${c.address}`, `Contraseña: ${c.password}`, c.webmail ? `Entrar: ${c.webmail}` : ""].filter(Boolean).join("\n");
-  const copyAccess = async (c: Created) => {
+  const accessText = (c: Created) =>
+    [
+      `Hola${clientName ? ` ${clientName.split(" ")[0]}` : ""}, te saludamos de PGPM MEX. Estos son los accesos de tu correo:`,
+      "",
+      c.webmail ? `Entra aquí: ${c.webmail}` : "",
+      `Correo: ${c.address}`,
+      `Contraseña: ${c.password}`,
+      "",
+      "Guárdalos en un lugar seguro.",
+    ]
+      .filter((l, i, a) => l !== "" || a[i - 1] !== "")
+      .join("\n");
+  /** Muestra los accesos y deja listo el mensaje para el cliente. */
+  const show = (c: Created) => {
+    setFresh(c);
+    setMsg(accessText(c));
+    setEmailSent(null);
+  };
+  const copyAccess = async () => {
     try {
-      await navigator.clipboard.writeText(accessText(c));
+      await navigator.clipboard.writeText(msg);
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     } catch {
@@ -71,7 +95,7 @@ export function MailboxDialog({
       setError(null);
       const res = await createMailbox({ subscription_id: subscriptionId, local_part: local, password });
       if (!res.ok) return setError(res.error);
-      setFresh(res);
+      show(res);
       setPassword("");
       await load();
     });
@@ -81,7 +105,26 @@ export function MailboxDialog({
       setError(null);
       const res = await resetMailboxPassword(id);
       if (!res.ok) return setError(res.error);
-      setFresh(res);
+      show(res);
+    });
+
+  /** Accesos de un correo que ya existía: consulta su contraseña y arma el mensaje. */
+  const share = (m: { id: string; address: string }) =>
+    start(async () => {
+      setError(null);
+      const res = await revealSecret("mailbox_password", m.id);
+      if (!res.ok) return setError(res.error);
+      show({ ok: true, id: m.id, address: m.address, password: res.value, webmail: data?.webmail ?? "" });
+    });
+
+  const sendByEmail = () =>
+    start(async () => {
+      if (!fresh) return;
+      setError(null);
+      const to = emailTo || data?.client_emails[0] || "";
+      const res = await emailMailboxAccess(fresh.id, to, msg);
+      if (!res.ok) return setError(res.error ?? "No se pudo enviar.");
+      setEmailSent(to);
     });
 
   return (
@@ -106,11 +149,41 @@ export function MailboxDialog({
 
           {fresh && (
             <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-3 text-sm text-emerald-900">
-              <p className="mb-2 font-semibold">Accesos listos. Cópialos para enviárselos al cliente.</p>
-              <pre className="whitespace-pre-wrap break-all rounded-md bg-white/70 px-3 py-2 font-mono text-xs text-navy-900">{accessText(fresh)}</pre>
-              <Button size="sm" variant="secondary" className="mt-2" onClick={() => copyAccess(fresh)}>
-                {copied ? <Check size={14} className="text-emerald-600" /> : <Copy size={14} />} {copied ? "Copiado" : "Copiar accesos"}
-              </Button>
+              <p className="font-semibold break-all">{fresh.address}</p>
+              <p className="mt-1">
+                Contraseña: <code className="select-all rounded bg-white/80 px-1.5 py-0.5 font-mono text-sm font-semibold text-navy-900">{fresh.password}</code>
+              </p>
+              <p className="mb-1.5 mt-3 text-xs font-semibold uppercase tracking-wide text-emerald-800">Mensaje para el cliente</p>
+              <Textarea value={msg} onChange={(ev) => setMsg(ev.target.value)} rows={7} className="bg-white font-mono text-xs" spellCheck={false} />
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <a
+                  href={data?.phone ? whatsappLink(data.phone, msg) : `https://wa.me/?text=${encodeURIComponent(msg)}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title={data?.phone ? "Mandar al WhatsApp del cliente" : "Abrir WhatsApp y elegir a quién mandarlo"}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#25D366] px-3 text-sm font-semibold text-white transition hover:brightness-95"
+                >
+                  <MessageCircle size={15} /> Mandar por WhatsApp
+                </a>
+                <Button size="sm" variant="secondary" onClick={copyAccess}>
+                  {copied ? <Check size={14} className="text-emerald-600" /> : <Copy size={14} />} {copied ? "Copiado" : "Copiar mensaje"}
+                </Button>
+                {!byEmail && (
+                  <button type="button" onClick={() => setByEmail(true)} className="text-xs font-medium text-emerald-800 underline-offset-2 hover:underline">
+                    También enviarlo por correo
+                  </button>
+                )}
+              </div>
+              {!data?.phone && <p className="mt-1.5 text-xs text-emerald-800/80">El cliente no tiene teléfono en su contacto: WhatsApp te dejará elegir a quién mandarlo.</p>}
+              {byEmail && (
+                <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-emerald-200 pt-3">
+                  <Input type="email" value={emailTo || data?.client_emails[0] || ""} onChange={(ev) => setEmailTo(ev.target.value)} placeholder="correo@del-cliente.com" className="h-9 min-w-0 flex-1 bg-white" autoComplete="off" />
+                  <Button size="sm" variant="secondary" disabled={pending || !(emailTo || data?.client_emails[0])} onClick={sendByEmail}>
+                    {pending ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />} Enviar por correo
+                  </Button>
+                  {emailSent && <span className="w-full text-xs text-emerald-800">Enviado a {emailSent}.</span>}
+                </div>
+              )}
             </div>
           )}
 
@@ -129,6 +202,11 @@ export function MailboxDialog({
                   {data.canManage && (
                     <div className="flex items-center gap-1">
                       {m.has_password && <SecretField key={fresh?.id === m.id ? fresh.password : m.id} entity="mailbox_password" id={m.id} />}
+                      {m.has_password && (
+                        <Button size="icon" variant="ghost" aria-label="Mensaje con los accesos" title="Mensaje para WhatsApp con los accesos" className="hover:text-[#1da851]" disabled={pending} onClick={() => share(m)}>
+                          <MessageCircle size={15} />
+                        </Button>
+                      )}
                       <Button size="icon" variant="ghost" aria-label="Generar contraseña nueva" title="Generar contraseña nueva" disabled={pending || !data.ready} onClick={() => newPassword(m.id)}>
                         <KeyRound size={15} />
                       </Button>
