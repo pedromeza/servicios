@@ -18,6 +18,8 @@ const ENTITY_LABEL: Record<string, string> = {
   subscription: "Suscripción",
   license: "Licencia",
   member: "Ayudante",
+  mailbox: "Correo PGPM",
+  mailbox_password: "Contraseña de correo PGPM",
 };
 
 const ACTION_LABEL: Record<string, string> = {

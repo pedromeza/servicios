@@ -1,0 +1,188 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+import { z } from "zod";
+import { requireUser } from "./auth";
+import { encrypt } from "./crypto";
+import { LOCAL_PART_RE, suggestLocalPart } from "./mailbox-names";
+import { addMailbox, generatePassword, mailboxExists, mailcowConfig, MailcowError, removeMailbox, setMailboxPassword } from "./mailcow";
+
+export type MailboxRow = { id: string; address: string; created_at: string; has_password: boolean };
+
+export type MailboxList =
+  | {
+      ok: true;
+      ready: boolean; // el servidor de correo está conectado
+      missing: string[]; // variables de entorno que faltan
+      canManage: boolean; // solo el dueño crea, ve contraseñas y borra
+      domain: string;
+      webmail: string;
+      client_name: string | null;
+      suggestion: string; // usuario propuesto con el nombre del cliente (ya con distintivo si hace falta)
+      items: MailboxRow[];
+      client_others: string[]; // otros correos del mismo cliente (en otras suscripciones)
+    }
+  | { ok: false; error: string };
+
+export type MailboxResult = { ok: true; id: string; address: string; password: string; webmail: string } | { ok: false; error: string };
+
+const OWNER_ONLY = "Solo el dueño de la cuenta puede crear o cambiar correos.";
+const MIGRATION = "Falta aplicar la migración 0022_mailboxes.sql (usa el aviso de arriba de la página).";
+const passwordSchema = z.string().min(8, "La contraseña debe tener al menos 8 caracteres.").max(100, "Contraseña demasiado larga.");
+
+const message = (err: unknown) => (err instanceof Error ? err.message : "Error inesperado.");
+const dbMessage = (m: string) => (/mailboxes|schema cache|does not exist/i.test(m) ? MIGRATION : m);
+
+type Db = Awaited<ReturnType<typeof requireUser>>["supabase"];
+
+async function log(supabase: Db, action: string, id: string | null, detail: string) {
+  try {
+    const { user } = await requireUser();
+    const { error } = await supabase.from("audit_log").insert({ action, entity: "mailbox", entity_id: id, detail: detail.slice(0, 200), actor_email: user.email ?? null });
+    if (error) await supabase.from("audit_log").insert({ action, entity: "mailbox", entity_id: id });
+  } catch {}
+}
+
+async function subscriptionClient(supabase: Db, subscriptionId: string) {
+  const { data, error } = await supabase.from("subscriptions").select("id, client_id, client:clients(id,name)").eq("id", subscriptionId).maybeSingle();
+  if (error) throw new Error(error.message);
+  if (!data) throw new Error("No se encontró la suscripción.");
+  const client = (Array.isArray(data.client) ? data.client[0] : data.client) as { id: string; name: string } | null;
+  return { client_id: (data.client_id as string | null) ?? null, client_name: client?.name ?? null };
+}
+
+/** Correos generados para una suscripción, más el usuario sugerido para el siguiente. */
+export async function listMailboxes(subscriptionId: string): Promise<MailboxList> {
+  if (!z.uuid().safeParse(subscriptionId).success) return { ok: false, error: "Identificador inválido." };
+  const { supabase, isOwner } = await requireUser();
+  const cfg = mailcowConfig();
+  try {
+    const { client_id, client_name } = await subscriptionClient(supabase, subscriptionId);
+    const { data, error } = await supabase.from("mailboxes").select("id, address, created_at, password_enc, subscription_id, client_id").order("created_at", { ascending: true });
+    if (error) return { ok: false, error: dbMessage(error.message) };
+    const rows = data ?? [];
+    return {
+      ok: true,
+      ready: cfg.ready,
+      missing: cfg.missing,
+      canManage: isOwner,
+      domain: cfg.domain,
+      webmail: cfg.webmail,
+      client_name,
+      suggestion: suggestLocalPart(client_name, rows.map((r) => r.address as string)),
+      items: rows
+        .filter((r) => r.subscription_id === subscriptionId)
+        .map((r) => ({ id: r.id as string, address: r.address as string, created_at: r.created_at as string, has_password: Boolean(r.password_enc) })),
+      client_others: client_id ? rows.filter((r) => r.client_id === client_id && r.subscription_id !== subscriptionId).map((r) => r.address as string) : [],
+    };
+  } catch (err) {
+    return { ok: false, error: message(err) };
+  }
+}
+
+/**
+ * Crea el buzón en mailcow y guarda sus accesos cifrados.
+ * - Sin `local_part`: se arma con el nombre del cliente y, si ya está ocupado, se le agrega un distintivo (2, 3…).
+ * - Sin `password`: se genera una aleatoria.
+ */
+export async function createMailbox(input: { subscription_id: string; local_part?: string; password?: string }): Promise<MailboxResult> {
+  if (!z.uuid().safeParse(input.subscription_id).success) return { ok: false, error: "Identificador inválido." };
+  const { supabase, isOwner } = await requireUser();
+  if (!isOwner) return { ok: false, error: OWNER_ONLY };
+  const cfg = mailcowConfig();
+  if (!cfg.ready) return { ok: false, error: `El correo no está conectado: falta ${cfg.missing.join(", ")} en las variables de entorno.` };
+
+  const manual = (input.local_part ?? "").trim().toLowerCase().replace(new RegExp(`@${cfg.domain.replace(/\./g, "\\.")}$`), "");
+  if (manual && !LOCAL_PART_RE.test(manual)) return { ok: false, error: "Usuario inválido: usa solo letras, números, punto o guion, sin espacios ni @." };
+  let password = (input.password ?? "").trim();
+  if (password) {
+    const p = passwordSchema.safeParse(password);
+    if (!p.success) return { ok: false, error: p.error.issues[0].message };
+  } else password = generatePassword();
+
+  try {
+    const { client_id, client_name } = await subscriptionClient(supabase, input.subscription_id);
+    const taken = await supabase.from("mailboxes").select("address");
+    if (taken.error) return { ok: false, error: dbMessage(taken.error.message) };
+    const used = new Set((taken.data ?? []).map((r) => (r.address as string).toLowerCase()));
+
+    let local = manual;
+    if (manual) {
+      if (used.has(`${manual}@${cfg.domain}`) || (await mailboxExists(`${manual}@${cfg.domain}`))) return { ok: false, error: `${manual}@${cfg.domain} ya existe. Prueba con otro usuario.` };
+    } else {
+      // Automático: busca el primer usuario libre aquí y en el servidor.
+      for (let tries = 0; ; tries++) {
+        local = suggestLocalPart(client_name, used);
+        if (!(await mailboxExists(`${local}@${cfg.domain}`))) break;
+        used.add(`${local}@${cfg.domain}`);
+        if (tries >= 20) return { ok: false, error: "No se encontró un usuario libre. Escríbelo a mano." };
+      }
+    }
+
+    const address = await addMailbox({ local_part: local, name: client_name ?? local, password });
+    const saved = await supabase
+      .from("mailboxes")
+      .insert({ subscription_id: input.subscription_id, client_id, address, password_enc: encrypt(password) })
+      .select("id")
+      .single();
+    if (saved.error) {
+      // Que no quede un buzón en el servidor que la app no conoce.
+      await removeMailbox(address).catch(() => undefined);
+      return { ok: false, error: dbMessage(saved.error.message) };
+    }
+    await log(supabase, "create", saved.data.id as string, address);
+    revalidatePath("/", "layout");
+    return { ok: true, id: saved.data.id as string, address, password, webmail: cfg.webmail };
+  } catch (err) {
+    return { ok: false, error: message(err) };
+  }
+}
+
+/** Cambia la contraseña del buzón (aleatoria si no se escribe una) en el servidor y en la app. */
+export async function resetMailboxPassword(id: string, newPassword?: string): Promise<MailboxResult> {
+  if (!z.uuid().safeParse(id).success) return { ok: false, error: "Identificador inválido." };
+  const { supabase, isOwner } = await requireUser();
+  if (!isOwner) return { ok: false, error: OWNER_ONLY };
+  let password = (newPassword ?? "").trim();
+  if (password) {
+    const p = passwordSchema.safeParse(password);
+    if (!p.success) return { ok: false, error: p.error.issues[0].message };
+  } else password = generatePassword();
+  try {
+    const { data, error } = await supabase.from("mailboxes").select("id, address").eq("id", id).maybeSingle();
+    if (error) return { ok: false, error: dbMessage(error.message) };
+    if (!data) return { ok: false, error: "No se encontró el correo." };
+    await setMailboxPassword(data.address as string, password);
+    const upd = await supabase.from("mailboxes").update({ password_enc: encrypt(password) }).eq("id", id);
+    if (upd.error) return { ok: false, error: `La contraseña cambió en el servidor pero no se pudo guardar aquí: ${upd.error.message}. Vuelve a generarla.` };
+    await log(supabase, "update", id, `${data.address} · nueva contraseña`);
+    return { ok: true, id, address: data.address as string, password, webmail: mailcowConfig().webmail };
+  } catch (err) {
+    return { ok: false, error: message(err) };
+  }
+}
+
+/** Borra el buzón del servidor (con todos sus mensajes) y de la app. No se puede deshacer. */
+export async function deleteMailbox(id: string): Promise<{ ok: boolean; error?: string }> {
+  if (!z.uuid().safeParse(id).success) return { ok: false, error: "Identificador inválido." };
+  const { supabase, isOwner } = await requireUser();
+  if (!isOwner) return { ok: false, error: OWNER_ONLY };
+  try {
+    const { data, error } = await supabase.from("mailboxes").select("id, address").eq("id", id).maybeSingle();
+    if (error) return { ok: false, error: dbMessage(error.message) };
+    if (!data) return { ok: false, error: "No se encontró el correo." };
+    try {
+      await removeMailbox(data.address as string);
+    } catch (err) {
+      // Si ya no existe en el servidor, solo falta quitarlo de aquí.
+      if (!(err instanceof MailcowError) || (await mailboxExists(data.address as string))) throw err;
+    }
+    const del = await supabase.from("mailboxes").delete().eq("id", id);
+    if (del.error) return { ok: false, error: del.error.message };
+    await log(supabase, "purge", id, data.address as string);
+    revalidatePath("/", "layout");
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: message(err) };
+  }
+}

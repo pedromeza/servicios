@@ -15,6 +15,7 @@ import { productsText } from "./products";
 import { createPreference, expirePreference, monthsOf, mpConfigured } from "./mercadopago";
 import { termLabel } from "./terms";
 import { splitEmails } from "./emails";
+import { createMailbox } from "./mailbox-actions";
 import { parseMlWorkbook, type MlSale } from "./mercadolibre";
 import { sendEmail } from "./email";
 import { daysPhrase, DEFAULT_REMINDER, parseAutoDays, reminderHtml, SAMPLE_VARS, type ReminderSettings, type ReminderVars } from "./reminders";
@@ -320,7 +321,10 @@ const subscriptionSchema = z.object({
   notes: z.string().max(2000),
 });
 
-export async function saveSubscription(_prev: ActionState, fd: FormData): Promise<ActionState> {
+/** Al registrar con "Generar correo PGPM": la suscripción creada y, si el correo falló, por qué. */
+export type SubscriptionState = (NonNullable<ActionState> & { mailbox_for?: string; mailbox_error?: string }) | null;
+
+export async function saveSubscription(_prev: SubscriptionState, fd: FormData): Promise<SubscriptionState> {
   const extra = str(fd, "products_extra")
     .split(",")
     .map((s) => s.trim())
@@ -371,6 +375,11 @@ export async function saveSubscription(_prev: ActionState, fd: FormData): Promis
   if (res.error) return { ok: false, error: res.error.message };
   await audit(supabase, d.id ? "update" : "create", "subscription", res.data.id, d.products.join(", "));
   refresh();
+  // Correo PGPM pedido desde el formulario: si falla, la suscripción ya quedó guardada y se avisa aparte.
+  if (!d.id && fd.get("mailbox") === "on") {
+    const mb = await createMailbox({ subscription_id: res.data.id, local_part: str(fd, "mailbox_local"), password: str(fd, "mailbox_password") });
+    return { ok: true, mailbox_for: res.data.id, mailbox_error: mb.ok ? undefined : mb.error };
+  }
   return { ok: true };
 }
 
@@ -1469,7 +1478,7 @@ export async function runMigrationsNow(): Promise<MigrateState> {
   return { ok: result.ok, lines: result.lines };
 }
 
-export type SecretEntity = "account_password" | "license_key" | "license_password";
+export type SecretEntity = "account_password" | "license_key" | "license_password" | "mailbox_password";
 
 export async function revealSecret(
   entity: SecretEntity,
@@ -1479,8 +1488,8 @@ export async function revealSecret(
   const { supabase, isOwner } = await requireUser();
   if (!isOwner) return { ok: false, error: "Los ayudantes no pueden ver contraseñas ni claves." };
 
-  const table = entity === "account_password" ? "accounts" : "licenses";
-  const column = entity === "account_password" ? "password_enc" : entity === "license_password" ? "account_password_enc" : "key_enc";
+  const table = entity === "account_password" ? "accounts" : entity === "mailbox_password" ? "mailboxes" : "licenses";
+  const column = entity === "account_password" || entity === "mailbox_password" ? "password_enc" : entity === "license_password" ? "account_password_enc" : "key_enc";
   const { data, error } = await supabase.from(table).select(column).eq("id", id).maybeSingle();
   if (error) return { ok: false, error: error.message };
   const enc = (data as Record<string, string | null> | null)?.[column];

@@ -1,7 +1,8 @@
 "use client";
 
 import { useActionState, useEffect, useMemo, useState } from "react";
-import { quickCreateClient, saveSubscription, type ActionState } from "@/lib/actions";
+import { quickCreateClient, saveSubscription, type SubscriptionState } from "@/lib/actions";
+import { localPartFor } from "@/lib/mailbox-names";
 import { ComboSelect } from "@/components/ui/ComboSelect";
 import { splitEmails } from "@/lib/emails";
 import { addMonthsISO, todayISO } from "@/lib/format";
@@ -29,16 +30,20 @@ export function SubscriptionForm({
   subscription: sub,
   accounts,
   clients,
+  mailReady = false,
   onDone,
   onCancel,
 }: {
   subscription: Subscription | null;
   accounts: Option[];
   clients: Option[];
-  onDone: () => void;
+  /** Servidor de correo conectado: ofrece generar el correo PGPM al registrar. */
+  mailReady?: boolean;
+  /** Con `made`, la suscripción recién creada pidió correo PGPM: se abren sus accesos. */
+  onDone: (made?: { id: string; client: string | null; error?: string }) => void;
   onCancel: () => void;
 }) {
-  const [state, action] = useActionState<ActionState, FormData>(saveSubscription, null);
+  const [state, action] = useActionState<SubscriptionState, FormData>(saveSubscription, null);
   const [accountId, setAccountId] = useState(sub?.account_id ?? accounts[0]?.value ?? "");
   const [clientId, setClientId] = useState<string>(sub?.client_id ?? "");
   const [clientList, setClientList] = useState<Option[]>(clients);
@@ -57,9 +62,14 @@ export function SubscriptionForm({
     setTerm(t);
     if (t && from) setRenewsAt(renewalFor(from, Number(t), promoMonths));
   };
+  const [wantMail, setWantMail] = useState(false);
+  const [mailLocal, setMailLocal] = useState("");
+  const clientLabel = clientList.find((c) => c.value === clientId)?.label ?? null;
   useEffect(() => {
-    if (state?.ok) onDone();
-  }, [state, onDone]);
+    if (!state?.ok) return;
+    onDone(state.mailbox_for ? { id: state.mailbox_for, client: clientLabel, error: state.mailbox_error } : undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- solo al terminar de guardar
+  }, [state]);
   const e = state?.errors ?? {};
 
   const provider = (accounts.find((a) => a.value === accountId)?.meta ?? "Otro") as Provider;
@@ -137,6 +147,26 @@ export function SubscriptionForm({
           rows={emailCount > 1 ? Math.min(6, emailCount) : 1}
         />
       </Field>
+
+      {!sub && mailReady && (
+        <div className="rounded-lg border border-slate-200 p-3">
+          <label className="flex cursor-pointer items-center gap-2 text-sm font-medium text-navy-900">
+            <input type="checkbox" name="mailbox" checked={wantMail} onChange={(ev) => setWantMail(ev.target.checked)} className="accent-brand" />
+            Generar correo PGPM para este cliente
+          </label>
+          <p className="mt-1 text-xs text-slate-400">Crea un buzón nuevo con su contraseña en el servidor de correo. Es aparte de los correos de arriba.</p>
+          {wantMail && (
+            <div className="mt-3 grid gap-3 sm:grid-cols-2">
+              <Field label="Usuario del correo" hint="Vacío: se arma con el nombre del cliente; si ya tiene uno, lleva un distintivo (2, 3…).">
+                <Input name="mailbox_local" value={mailLocal} onChange={(ev) => setMailLocal(ev.target.value.toLowerCase().replace(/\s+/g, ""))} placeholder={clientLabel ? localPartFor(clientLabel) : "automático"} autoComplete="off" spellCheck={false} />
+              </Field>
+              <Field label="Contraseña" hint="Vacía: se genera una segura.">
+                <Input name="mailbox_password" placeholder="Automática" autoComplete="off" spellCheck={false} />
+              </Field>
+            </div>
+          )}
+        </div>
+      )}
 
       <Field label="Alcance" error={e.plan}>
         <div className="grid grid-cols-2 gap-2">

@@ -1,6 +1,6 @@
 "use client";
 
-import { AlertTriangle, History, Layers, Pencil, Plus, RefreshCw, Trash2, Undo2 } from "lucide-react";
+import { AlertTriangle, History, Layers, Mail, Pencil, Plus, RefreshCw, Trash2, Undo2 } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { useState, useTransition } from "react";
 import { deleteSubscription, markAsRenewal, markGenericAsSuite, purgeSubscription, restoreSubscription, setSubscriptionStatus } from "@/lib/actions";
@@ -19,6 +19,7 @@ import { Pagination } from "@/components/ui/Pagination";
 import { PayLinkButton } from "@/components/ui/PayLinkButton";
 import type { Page } from "@/lib/paging";
 import { productsText } from "@/lib/products";
+import { MailboxDialog } from "./MailboxDialog";
 import { SubscriptionForm } from "./SubscriptionForm";
 
 export function SubscriptionsManager({
@@ -30,6 +31,7 @@ export function SubscriptionsManager({
   clients,
   genericCount = 0,
   mpReady = false,
+  mailReady = false,
 }: {
   subscriptions: Subscription[];
   paging: Page;
@@ -41,6 +43,8 @@ export function SubscriptionsManager({
   genericCount?: number;
   /** Mercado Pago conectado: se muestra el botón de link de pago en cada fila. */
   mpReady?: boolean;
+  /** Servidor de correo (mailcow) conectado: el formulario ofrece generar el correo PGPM al registrar. */
+  mailReady?: boolean;
 }) {
   const [bulkSuite, setBulkSuite] = useState(false);
   // Selección para acciones en bloque (solo fuera de la papelera).
@@ -62,6 +66,7 @@ export function SubscriptionsManager({
   const [deleting, setDeleting] = useState<Subscription | null>(null);
   const [renewing, setRenewing] = useState<Subscription | null>(null);
   const [purging, setPurging] = useState<Subscription | null>(null);
+  const [mailbox, setMailbox] = useState<{ id: string; client: string | null; error?: string } | null>(null);
   const inTrash = useSearchParams().get("status") === "deleted";
   const [nonce, setNonce] = useState(0);
   const [pending, start] = useTransition();
@@ -227,7 +232,7 @@ export function SubscriptionsManager({
                 <Th>Renueva</Th>
                 <Th className="text-right">Costo / Venta</Th>
                 <Th>Estado</Th>
-                <Th className="w-40" />
+                <Th className="w-48" />
               </tr>
             </thead>
             <tbody className="divide-y divide-navy-100">
@@ -254,6 +259,11 @@ export function SubscriptionsManager({
                         <div key={e} className="text-xs text-slate-400">
                           {e}
                         </div>
+                      ))}
+                      {s.mailboxes.map((m) => (
+                        <button key={m} type="button" onClick={() => setMailbox({ id: s.id, client: s.client_name })} title="Correo PGPM: ver accesos" className="mt-0.5 flex items-center gap-1 text-left text-xs font-medium text-brand hover:underline">
+                          <Mail size={11} className="shrink-0" /> <span className="break-all">{m}</span>
+                        </button>
                       ))}
                     </Td>
                     <Td>
@@ -334,6 +344,9 @@ export function SubscriptionsManager({
                               waIntro={`Hola ${s.client_name ?? ""}, te saludamos de PGPM MEX. Aquí tienes tu link para renovar ${productsText(s.plan, s.products, s.account_provider)}`}
                             />
                           )}
+                          <Button size="icon" variant="ghost" aria-label="Correo PGPM" title={s.mailboxes.length ? "Correo PGPM: ver accesos o generar otro" : "Generar correo PGPM"} className={s.mailboxes.length ? "text-brand" : undefined} onClick={() => setMailbox({ id: s.id, client: s.client_name })}>
+                            <Mail size={15} />
+                          </Button>
                           <Button size="icon" variant="ghost" aria-label="Renovar" title="Renovar un periodo más (suma un sello de lealtad)" onClick={() => setRenewing(s)}>
                             <RefreshCw size={15} />
                           </Button>
@@ -357,8 +370,20 @@ export function SubscriptionsManager({
       </Card>
 
       <Dialog open={editing !== null} onClose={close} title={editing === "new" ? "Nueva suscripción" : "Editar suscripción"} wide>
-        <SubscriptionForm key={nonce} subscription={editing === "new" ? null : editing} accounts={accounts} clients={clients} onDone={close} onCancel={close} />
+        <SubscriptionForm
+          key={nonce}
+          subscription={editing === "new" ? null : editing}
+          accounts={accounts}
+          clients={clients}
+          mailReady={mailReady}
+          onDone={(made) => {
+            close();
+            if (made) setMailbox(made);
+          }}
+          onCancel={close}
+        />
       </Dialog>
+      {mailbox && <MailboxDialog key={mailbox.id} subscriptionId={mailbox.id} clientName={mailbox.client} initialError={mailbox.error} onClose={() => setMailbox(null)} />}
       {renewing && <RenewDialog key={renewing.id} subscription={renewing} onClose={closeRenew} />}
       <ConfirmDialog
         open={deleting !== null}

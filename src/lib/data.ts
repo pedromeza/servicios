@@ -74,6 +74,7 @@ export async function pendingMigrations(): Promise<string[]> {
     ["0019_payment_links.sql", () => supabase.from("payment_links").select("id").limit(1)],
     ["0020_payment_link_scope.sql", () => supabase.from("payment_links").select("products").limit(1)],
     ["0021_payment_refunds.sql", () => supabase.from("payment_links").select("refunded_at").limit(1)],
+    ["0022_mailboxes.sql", () => supabase.from("mailboxes").select("id").limit(1)],
 
   ];
   const results = await Promise.all(probes.map(async ([name, run]) => ({ name, res: await run() })));
@@ -212,9 +213,16 @@ export async function listSubscriptions(filters: { q?: string; status?: string }
     .select("*, account:accounts(id,label,provider), client:clients(id,name)")
     .order("renews_at", { ascending: true, nullsFirst: false });
   fail(error);
+  // Correos PGPM generados por suscripción. Si la migración 0022 aún no corre, simplemente no hay ninguno.
+  const boxes = await supabase.from("mailboxes").select("subscription_id, address").order("created_at", { ascending: true });
+  const mailboxesBySub = new Map<string, string[]>();
+  for (const b of (boxes.error ? [] : boxes.data ?? []) as any[]) {
+    if (b.subscription_id) mailboxesBySub.set(b.subscription_id, [...(mailboxesBySub.get(b.subscription_id) ?? []), b.address]);
+  }
   return (data as any[])
     .map<Subscription>((r) => ({
       id: r.id,
+      mailboxes: mailboxesBySub.get(r.id) ?? [],
       account_id: r.account_id,
       account_label: r.account?.label ?? "(cuenta eliminada)",
       account_provider: r.account?.provider ?? "",
@@ -241,7 +249,7 @@ export async function listSubscriptions(filters: { q?: string; status?: string }
     .filter(
       (s) =>
         (!filters.status || filters.status === "deleted" || s.status === filters.status) &&
-        matches(filters.q ?? "", [s.account_label, s.client_name, s.email, s.products.join(" "), s.notes, s.account_provider]),
+        matches(filters.q ?? "", [s.account_label, s.client_name, s.email, s.mailboxes.join(" "), s.products.join(" "), s.notes, s.account_provider]),
     );
 }
 

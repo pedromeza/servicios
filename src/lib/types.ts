@@ -147,6 +147,7 @@ export type Subscription = {
   client_name: string | null;
   email: string | null; // todos los correos, separados por coma (como se capturaron)
   emails: string[];
+  mailboxes: string[]; // correos PGPM generados en el servidor de correo para esta suscripción
   plan: SubPlan;
   products: string[];
   seats: number;
