@@ -75,6 +75,10 @@ async function call<T>(path: string, body?: unknown): Promise<T> {
     throw new MailcowError((MESSAGES[code] ?? `Servidor de correo: ${parts.filter(Boolean).join(" · ") || `HTTP ${res.status}`}`) + ipHint, code);
   }
   if (!res.ok) throw new MailcowError(`Servidor de correo: HTTP ${res.status}.`, String(res.status));
+  // Una escritura sin ningún "success" no se hizo (p. ej. la llave no llegó): nunca se da por buena.
+  if (body !== undefined && !items.some((i) => i.type === "success")) {
+    throw new MailcowError("El servidor de correo no confirmó el cambio. Revisa MAILCOW_URL y MAILCOW_API_KEY.", "no_confirmation");
+  }
   return json as T;
 }
 
