@@ -7,6 +7,7 @@ import { splitEmails } from "@/lib/emails";
 import { addDaysISO, daysUntil, fmtDate, fmtMoney, todayISO } from "@/lib/format";
 import { productsText } from "@/lib/products";
 import { daysPhrase, DEFAULT_REMINDER, fillTemplate, parseAutoDays, reminderHtml, whatsappLink, whatsappNumber, type ReminderSettings, type ReminderVars } from "@/lib/reminders";
+import { syncMailboxes } from "@/lib/mailbox-sync";
 import { createAdminClient } from "@/lib/supabase/server";
 import { createPreference, monthsOf, mpConfigured } from "@/lib/mercadopago";
 import { termLabel } from "@/lib/terms";
@@ -175,6 +176,14 @@ export async function GET(req: NextRequest) {
     auto = { error: (e as Error).message };
   }
 
+  // 1b) Correos PGPM: desactiva los de suscripciones no activas y borra los que llevan 60 días así.
+  let mailboxes: Awaited<ReturnType<typeof syncMailboxes>> | { error: string };
+  try {
+    mailboxes = await syncMailboxes(supabase, { purge: true });
+  } catch (e) {
+    mailboxes = { error: (e as Error).message };
+  }
+
   // 2) Resumen diario al dueño.
   const { data: ownerSettings } = await supabase.from("settings").select("whatsapp,whatsapp_body").limit(1).maybeSingle();
   const waBody = (ownerSettings as any)?.whatsapp_body || DEFAULT_REMINDER.whatsapp_body;
@@ -186,7 +195,7 @@ export async function GET(req: NextRequest) {
     .is("deleted_at", null)
     .not("renews_at", "is", null)
     .lte("renews_at", addDaysISO(today, 30));
-  if (error) return NextResponse.json({ error: error.message, auto }, { status: 500 });
+  if (error) return NextResponse.json({ error: error.message, auto, mailboxes }, { status: 500 });
 
   const items: RenewalItem[] = (data as any[])
     .map((r) => ({
@@ -217,12 +226,12 @@ export async function GET(req: NextRequest) {
     .filter((i) => i.days < 0 || NOTIFY_AT_DAYS.has(i.days))
     .sort((a, b) => a.days - b.days);
 
-  if (items.length === 0) return NextResponse.json({ sent: false, reason: "Nada que avisar hoy", checked: data.length, auto });
+  if (items.length === 0) return NextResponse.json({ sent: false, reason: "Nada que avisar hoy", checked: data.length, auto, mailboxes });
 
   try {
     await sendRenewalEmail(items, appUrl);
   } catch (e) {
-    return NextResponse.json({ error: (e as Error).message, auto }, { status: 500 });
+    return NextResponse.json({ error: (e as Error).message, auto, mailboxes }, { status: 500 });
   }
-  return NextResponse.json({ sent: true, count: items.length, auto });
+  return NextResponse.json({ sent: true, count: items.length, auto, mailboxes });
 }

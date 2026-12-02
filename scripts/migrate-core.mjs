@@ -35,6 +35,7 @@ const BASELINE_CHECKS = {
   "0018_sales.sql": `select to_regclass('public.sales') is not null`,
   "0019_payment_links.sql": `select to_regclass('public.payment_links') is not null`,
   "0021_payment_refunds.sql": `select exists (select 1 from information_schema.columns where table_schema='public' and table_name='payment_links' and column_name='refunded_at')`,
+  "0023_mailbox_disabled.sql": `select exists (select 1 from information_schema.columns where table_schema='public' and table_name='mailboxes' and column_name='disabled_at')`,
   "0022_mailboxes.sql": `select to_regclass('public.mailboxes') is not null`,
   "0020_payment_link_scope.sql": `select exists (select 1 from information_schema.columns where table_schema='public' and table_name='payment_links' and column_name='products')`,
 };

@@ -406,11 +406,12 @@ export function SubscriptionsManager({
         pending={pending}
         title="Eliminar definitivamente"
         confirmLabel="Borrar para siempre"
-        description={`Se borrará para siempre la suscripción de ${purging ? productsText(purging.plan, purging.products, purging.account_provider) : ""} de ${purging?.client_name ?? "sin cliente"}. Esta acción no se puede deshacer.`}
+        description={`Se borrará para siempre la suscripción de ${purging ? productsText(purging.plan, purging.products, purging.account_provider) : ""} de ${purging?.client_name ?? "sin cliente"}${purging?.mailboxes.length ? `, junto con su correo PGPM (${purging.mailboxes.join(", ")}) y todos sus mensajes` : ""}. Esta acción no se puede deshacer.`}
         onConfirm={() => {
           if (!purging) return;
           start(async () => {
-            await purgeSubscription(purging.id);
+            const res = await purgeSubscription(purging.id);
+            if (res && !res.ok && res.error) window.alert(res.error);
             setPurging(null);
           });
         }}

@@ -16,6 +16,7 @@ import { createPreference, expirePreference, monthsOf, mpConfigured } from "./me
 import { termLabel } from "./terms";
 import { splitEmails } from "./emails";
 import { createMailbox } from "./mailbox-actions";
+import { removeMailboxesOf, syncMailboxes } from "./mailbox-sync";
 import { parseMlWorkbook, type MlSale } from "./mercadolibre";
 import { sendEmail } from "./email";
 import { daysPhrase, DEFAULT_REMINDER, parseAutoDays, reminderHtml, SAMPLE_VARS, type ReminderSettings, type ReminderVars } from "./reminders";
@@ -63,6 +64,13 @@ async function audit(supabase: Db, action: AuditAction, entity: string, entityId
 
 const HELPER_DENIED = "Esta acción solo la puede hacer el dueño de la cuenta.";
 
+/** Correos PGPM: activa o desactiva los buzones de la suscripción según su estado. Nunca falla la acción principal. */
+async function syncSubscriptionMail(id: string) {
+  try {
+    await syncMailboxes(createAdminClient(), { subscriptionId: id });
+  } catch {}
+}
+
 type TrashTable = "clients" | "accounts" | "licenses" | "subscriptions" | "sales";
 const TRASH_LABEL: Record<TrashTable, string> = { clients: "client", accounts: "account", licenses: "license", subscriptions: "subscription", sales: "sale" };
 
@@ -82,6 +90,7 @@ async function trashRow(table: TrashTable, id: string, labelColumn: string): Pro
     }
   }
   await audit(supabase, "trash", TRASH_LABEL[table], id, typeof detail === "string" ? detail : "");
+  if (table === "subscriptions") await syncSubscriptionMail(id);
   refresh();
   return { ok: true };
 }
@@ -93,6 +102,7 @@ async function restoreRow(table: TrashTable, id: string, labelColumn: string): P
   const { error } = await supabase.from(table).update({ deleted_at: null }).eq("id", id);
   if (error) return { ok: false, error: error.message };
   await audit(supabase, "restore", TRASH_LABEL[table], id, typeof detail === "string" ? detail : "");
+  if (table === "subscriptions") await syncSubscriptionMail(id);
   refresh();
   return { ok: true };
 }
@@ -374,6 +384,7 @@ export async function saveSubscription(_prev: SubscriptionState, fd: FormData): 
     : await supabase.from("subscriptions").insert(payload).select("id").single();
   if (res.error) return { ok: false, error: res.error.message };
   await audit(supabase, d.id ? "update" : "create", "subscription", res.data.id, d.products.join(", "));
+  if (d.id) await syncSubscriptionMail(d.id);
   refresh();
   // Correo PGPM pedido desde el formulario: si falla, la suscripción ya quedó guardada y se avisa aparte.
   if (!d.id && fd.get("mailbox") === "on") {
@@ -455,6 +466,7 @@ export async function renewSubscription(_prev: ActionState, fd: FormData): Promi
     return { ok: false, error: ev.error.message };
   }
   await audit(supabase, "renew", "subscription", d.id, `${d.only_payment ? "Cobro registrado" : "Renovada"} · ${d.plan === "suite" ? "suite completa" : d.products.join(", ")} · ${fmtMoney(d.amount, data.currency ?? "MXN")}`);
+  await syncSubscriptionMail(d.id);
   refresh();
   return { ok: true };
 }
@@ -466,6 +478,14 @@ export async function restoreSubscription(id: string): Promise<ActionState> {
   return restoreRow("subscriptions", id, "products");
 }
 export async function purgeSubscription(id: string): Promise<ActionState> {
+  // Sus correos PGPM se borran con ella, para que no queden buzones sueltos en el servidor.
+  const { supabase, isOwner } = await requireUser();
+  if (!isOwner) return { ok: false, error: HELPER_DENIED };
+  const row = await supabase.from("subscriptions").select("id").eq("id", id).not("deleted_at", "is", null).maybeSingle();
+  if (row.data) {
+    const mail = await removeMailboxesOf(createAdminClient(), id);
+    if (!mail.ok) return { ok: false, error: mail.error };
+  }
   return purgeRow("subscriptions", id, "products");
 }
 
@@ -515,6 +535,7 @@ export async function setSubscriptionStatus(id: string, status: "active" | "expi
     return { ok: false, error: error.message };
   }
   await audit(supabase, "update", "subscription", id, `Estado: ${status === "not_renewed" ? "No renovada" : status}`);
+  await syncSubscriptionMail(id);
   refresh();
   return { ok: true };
 }

@@ -109,6 +109,11 @@ export async function setMailboxPassword(address: string, password: string): Pro
   await call("edit/mailbox", { items: [address], attr: { password, password2: password } });
 }
 
+/** Activa o desactiva el buzón: desactivado no puede entrar ni recibir, pero conserva sus mensajes. */
+export async function setMailboxActive(address: string, active: boolean): Promise<void> {
+  await call("edit/mailbox", { items: [address], attr: { active: active ? "1" : "0" } });
+}
+
 export async function removeMailbox(address: string): Promise<void> {
   await call("delete/mailbox", [address]);
 }

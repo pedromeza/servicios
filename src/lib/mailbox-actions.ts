@@ -8,9 +8,18 @@ import { sendEmail } from "./email";
 import { splitEmails } from "./emails";
 import { whatsappNumber } from "./reminders";
 import { LOCAL_PART_RE, suggestLocalPart } from "./mailbox-names";
+import { MAILBOX_KEEP_DAYS, syncMailboxes } from "./mailbox-sync";
+import { createAdminClient } from "./supabase/server";
 import { addMailbox, generatePassword, mailboxExists, mailcowConfig, MailcowError, removeMailbox, setMailboxPassword } from "./mailcow";
 
-export type MailboxRow = { id: string; address: string; created_at: string; has_password: boolean };
+export type MailboxRow = {
+  id: string;
+  address: string;
+  created_at: string;
+  has_password: boolean;
+  disabled_at: string | null; // desactivado desde entonces (la suscripción dejó de estar activa)
+  purge_on: string | null; // día en que se borrará si la suscripción no se reactiva
+};
 
 export type MailboxList =
   | {
@@ -21,6 +30,8 @@ export type MailboxList =
       domain: string;
       webmail: string;
       client_name: string | null;
+      sub_active: boolean; // la suscripción está activa; si no, sus correos quedan desactivados
+      keep_days: number; // días que se conserva un correo desactivado antes de borrarse
       phone: string | null; // WhatsApp del cliente (de su contacto), para mandarle los accesos
       client_emails: string[]; // correos del cliente, por si también se le mandan por correo
       suggestion: string; // usuario propuesto con el nombre del cliente (ya con distintivo si hace falta)
@@ -32,11 +43,11 @@ export type MailboxList =
 export type MailboxResult = { ok: true; id: string; address: string; password: string; webmail: string } | { ok: false; error: string };
 
 const OWNER_ONLY = "Solo el dueño de la cuenta puede crear o cambiar correos.";
-const MIGRATION = "Falta aplicar la migración 0022_mailboxes.sql (usa el aviso de arriba de la página).";
+const MIGRATION = "Faltan migraciones de correos (0022 / 0023). Usa el aviso amarillo de arriba de la página.";
 const passwordSchema = z.string().min(8, "La contraseña debe tener al menos 8 caracteres.").max(100, "Contraseña demasiado larga.");
 
 const message = (err: unknown) => (err instanceof Error ? err.message : "Error inesperado.");
-const dbMessage = (m: string) => (/mailboxes|schema cache|does not exist/i.test(m) ? MIGRATION : m);
+const dbMessage = (m: string) => (/mailboxes|disabled_at|schema cache|does not exist/i.test(m) ? MIGRATION : m);
 
 type Db = Awaited<ReturnType<typeof requireUser>>["supabase"];
 
@@ -49,7 +60,7 @@ async function log(supabase: Db, action: string, id: string | null, detail: stri
 }
 
 async function subscriptionClient(supabase: Db, subscriptionId: string) {
-  const { data, error } = await supabase.from("subscriptions").select("id, client_id, email_enc, client:clients(id,name,contact_enc)").eq("id", subscriptionId).maybeSingle();
+  const { data, error } = await supabase.from("subscriptions").select("id, client_id, status, deleted_at, email_enc, client:clients(id,name,contact_enc)").eq("id", subscriptionId).maybeSingle();
   if (error) throw new Error(error.message);
   if (!data) throw new Error("No se encontró la suscripción.");
   const client = (Array.isArray(data.client) ? data.client[0] : data.client) as { id: string; name: string; contact_enc: string | null } | null;
@@ -58,6 +69,7 @@ async function subscriptionClient(supabase: Db, subscriptionId: string) {
   return {
     client_id: (data.client_id as string | null) ?? null,
     client_name: client?.name ?? null,
+    sub_active: data.status === "active" && !data.deleted_at,
     phone: whatsappNumber(contact),
     client_emails: [...new Set([...splitEmails(decrypt(data.email_enc as string | null)), ...contactEmails.map((e) => e.toLowerCase())])],
   };
@@ -69,8 +81,8 @@ export async function listMailboxes(subscriptionId: string): Promise<MailboxList
   const { supabase, isOwner } = await requireUser();
   const cfg = mailcowConfig();
   try {
-    const { client_id, client_name, phone, client_emails } = await subscriptionClient(supabase, subscriptionId);
-    const { data, error } = await supabase.from("mailboxes").select("id, address, created_at, password_enc, subscription_id, client_id").order("created_at", { ascending: true });
+    const { client_id, client_name, sub_active, phone, client_emails } = await subscriptionClient(supabase, subscriptionId);
+    const { data, error } = await supabase.from("mailboxes").select("id, address, created_at, password_enc, subscription_id, client_id, disabled_at").order("created_at", { ascending: true });
     if (error) return { ok: false, error: dbMessage(error.message) };
     const rows = data ?? [];
     return {
@@ -81,12 +93,21 @@ export async function listMailboxes(subscriptionId: string): Promise<MailboxList
       domain: cfg.domain,
       webmail: cfg.webmail,
       client_name,
+      sub_active,
+      keep_days: MAILBOX_KEEP_DAYS,
       phone,
       client_emails,
       suggestion: suggestLocalPart(client_name, rows.map((r) => r.address as string)),
       items: rows
         .filter((r) => r.subscription_id === subscriptionId)
-        .map((r) => ({ id: r.id as string, address: r.address as string, created_at: r.created_at as string, has_password: Boolean(r.password_enc) })),
+        .map((r) => ({
+          id: r.id as string,
+          address: r.address as string,
+          created_at: r.created_at as string,
+          has_password: Boolean(r.password_enc),
+          disabled_at: (r.disabled_at as string | null) ?? null,
+          purge_on: r.disabled_at ? new Date(new Date(r.disabled_at as string).getTime() + MAILBOX_KEEP_DAYS * 86_400_000).toISOString() : null,
+        })),
       client_others: client_id ? rows.filter((r) => r.client_id === client_id && r.subscription_id !== subscriptionId).map((r) => r.address as string) : [],
     };
   } catch (err) {
@@ -145,6 +166,8 @@ export async function createMailbox(input: { subscription_id: string; local_part
       return { ok: false, error: dbMessage(saved.error.message) };
     }
     await log(supabase, "create", saved.data.id as string, address);
+    // Si la suscripción no está activa, el correo nace desactivado (misma regla que los demás).
+    await syncMailboxes(createAdminClient(), { subscriptionId: input.subscription_id }).catch(() => undefined);
     revalidatePath("/", "layout");
     return { ok: true, id: saved.data.id as string, address, password, webmail: cfg.webmail };
   } catch (err) {

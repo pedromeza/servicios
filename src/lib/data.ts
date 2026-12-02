@@ -75,6 +75,7 @@ export async function pendingMigrations(): Promise<string[]> {
     ["0020_payment_link_scope.sql", () => supabase.from("payment_links").select("products").limit(1)],
     ["0021_payment_refunds.sql", () => supabase.from("payment_links").select("refunded_at").limit(1)],
     ["0022_mailboxes.sql", () => supabase.from("mailboxes").select("id").limit(1)],
+    ["0023_mailbox_disabled.sql", () => supabase.from("mailboxes").select("disabled_at").limit(1)],
 
   ];
   const results = await Promise.all(probes.map(async ([name, run]) => ({ name, res: await run() })));

@@ -198,6 +198,11 @@ export function MailboxDialog({
                       <Mail size={14} className="shrink-0 text-brand" /> {m.address}
                     </div>
                     <div className="text-xs text-slate-400">creado {fmtDate(m.created_at.slice(0, 10))}</div>
+                    {m.disabled_at && (
+                      <div className="mt-0.5 text-xs font-medium text-amber-700">
+                        Desactivado{m.purge_on ? ` · se borra el ${fmtDate(m.purge_on.slice(0, 10))} si no se reactiva la suscripción` : ""}
+                      </div>
+                    )}
                   </div>
                   {data.canManage && (
                     <div className="flex items-center gap-1">
@@ -220,6 +225,12 @@ export function MailboxDialog({
             </ul>
           )}
           {data && data.items.length === 0 && data.ready && <p className="text-sm text-slate-500">Esta suscripción todavía no tiene correo PGPM.</p>}
+
+          {data && !data.sub_active && (data.items.length > 0 || data.ready) && (
+            <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+              Esta suscripción no está activa: sus correos quedan desactivados (el cliente no puede entrar) y se borran solos a los {data.keep_days} días. Al volver a “Activa” se reactivan.
+            </p>
+          )}
 
           {data && data.client_others.length > 0 && (
             <p className="text-xs text-slate-500">
