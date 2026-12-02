@@ -36,6 +36,7 @@ export function MailboxDialog({
   const [copied, setCopied] = useState(false);
   // Mensaje listo para mandar al cliente (se puede editar antes de enviarlo).
   const [msg, setMsg] = useState("");
+  const [isNew, setIsNew] = useState(false); // avisar que los accesos anteriores se dieron de baja
   const [byEmail, setByEmail] = useState(false);
   const [emailTo, setEmailTo] = useState("");
   const [emailSent, setEmailSent] = useState<string | null>(null);
@@ -62,9 +63,11 @@ export function MailboxDialog({
     };
   }, [subscriptionId]);
 
-  const accessText = (c: Created) =>
+  const accessText = (c: Created, replaced = false) =>
     [
-      `Hola${clientName ? ` ${clientName.split(" ")[0]}` : ""}, te saludamos de PGPM MEX. Estos son los accesos de tu correo:`,
+      replaced
+        ? `Hola${clientName ? ` ${clientName.split(" ")[0]}` : ""}, te saludamos de PGPM MEX. Tus accesos anteriores se dieron de baja y tuvimos que generarte unos nuevos. Estos son tus nuevos accesos:`
+        : `Hola${clientName ? ` ${clientName.split(" ")[0]}` : ""}, te saludamos de PGPM MEX. Estos son los accesos de tu correo:`,
       "",
       c.webmail ? `Entra aquí: ${c.webmail}` : "",
       `Correo: ${c.address}`,
@@ -79,7 +82,7 @@ export function MailboxDialog({
   /** Muestra los accesos y deja listo el mensaje para el cliente. */
   const show = (c: Created) => {
     setFresh(c);
-    setMsg(accessText(c));
+    setMsg(accessText(c, isNew));
     setEmailSent(null);
   };
   const copyAccess = async () => {
@@ -155,6 +158,18 @@ export function MailboxDialog({
               <p className="mt-1">
                 Contraseña: <code className="select-all rounded bg-white/80 px-1.5 py-0.5 font-mono text-sm font-semibold text-navy-900">{fresh.password}</code>
               </p>
+              <label className="mt-3 flex cursor-pointer items-start gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  className="mt-0.5 accent-brand"
+                  checked={isNew}
+                  onChange={(ev) => {
+                    setIsNew(ev.target.checked);
+                    setMsg(accessText(fresh, ev.target.checked));
+                  }}
+                />
+                <span>Son accesos nuevos: avisar que los anteriores se dieron de baja</span>
+              </label>
               <p className="mb-1.5 mt-3 text-xs font-semibold uppercase tracking-wide text-emerald-800">Mensaje para el cliente</p>
               <Textarea value={msg} onChange={(ev) => setMsg(ev.target.value)} rows={7} className="bg-white font-mono text-xs" spellCheck={false} />
               <div className="mt-2 flex flex-wrap items-center gap-2">
