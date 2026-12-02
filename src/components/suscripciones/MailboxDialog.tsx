@@ -70,6 +70,8 @@ export function MailboxDialog({
       `Correo: ${c.address}`,
       `Contraseña: ${c.password}`,
       "",
+      `Tu acceso a ${!data?.programs ? "tu programa" : /^colecci[oó]n/i.test(data.programs) ? `la ${data.programs.charAt(0).toLowerCase()}${data.programs.slice(1)}` : data.programs} es con este mismo correo y contraseña.`,
+      "",
       "Guárdalos en un lugar seguro.",
     ]
       .filter((l, i, a) => l !== "" || a[i - 1] !== "")
