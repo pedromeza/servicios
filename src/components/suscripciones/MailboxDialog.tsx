@@ -74,6 +74,7 @@ export function MailboxDialog({
       `Contraseña: ${c.password}`,
       "",
       `Tu acceso a ${!data?.programs ? "tu programa" : /^colecci[oó]n/i.test(data.programs) ? `la ${data.programs.charAt(0).toLowerCase()}${data.programs.slice(1)}` : data.programs} es con este mismo correo y contraseña.`,
+      data?.renews_at ? `Tu licencia vence el ${fmtDate(data.renews_at)}.` : "",
       "",
       "Guárdalos en un lugar seguro.",
     ]

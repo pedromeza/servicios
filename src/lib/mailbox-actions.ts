@@ -32,6 +32,7 @@ export type MailboxList =
       webmail: string;
       client_name: string | null;
       programs: string; // programas de la suscripción ("AutoCAD", "Colección completa de Autodesk"…), para el mensaje al cliente
+      renews_at: string | null; // vencimiento de la suscripción (YYYY-MM-DD), para el mensaje al cliente
       sub_active: boolean; // la suscripción está activa; si no, sus correos quedan desactivados
       keep_days: number; // días que se conserva un correo desactivado antes de borrarse
       phone: string | null; // WhatsApp del cliente (de su contacto), para mandarle los accesos
@@ -62,7 +63,7 @@ async function log(supabase: Db, action: string, id: string | null, detail: stri
 }
 
 async function subscriptionClient(supabase: Db, subscriptionId: string) {
-  const { data, error } = await supabase.from("subscriptions").select("id, client_id, status, deleted_at, email_enc, plan, products, account:accounts(provider), client:clients(id,name,contact_enc)").eq("id", subscriptionId).maybeSingle();
+  const { data, error } = await supabase.from("subscriptions").select("id, client_id, status, deleted_at, renews_at, email_enc, plan, products, account:accounts(provider), client:clients(id,name,contact_enc)").eq("id", subscriptionId).maybeSingle();
   if (error) throw new Error(error.message);
   if (!data) throw new Error("No se encontró la suscripción.");
   const client = (Array.isArray(data.client) ? data.client[0] : data.client) as { id: string; name: string; contact_enc: string | null } | null;
@@ -72,6 +73,7 @@ async function subscriptionClient(supabase: Db, subscriptionId: string) {
     client_id: (data.client_id as string | null) ?? null,
     client_name: client?.name ?? null,
     programs: productsText(data.plan, (data.products as string[] | null) ?? [], ((Array.isArray(data.account) ? data.account[0] : data.account) as { provider: string } | null)?.provider ?? ""),
+    renews_at: (data.renews_at as string | null) ?? null,
     sub_active: data.status === "active" && !data.deleted_at,
     phone: whatsappNumber(contact),
     client_emails: [...new Set([...splitEmails(decrypt(data.email_enc as string | null)), ...contactEmails.map((e) => e.toLowerCase())])],
@@ -84,7 +86,7 @@ export async function listMailboxes(subscriptionId: string): Promise<MailboxList
   const { supabase, isOwner } = await requireUser();
   const cfg = mailcowConfig();
   try {
-    const { client_id, client_name, programs, sub_active, phone, client_emails } = await subscriptionClient(supabase, subscriptionId);
+    const { client_id, client_name, programs, renews_at, sub_active, phone, client_emails } = await subscriptionClient(supabase, subscriptionId);
     const { data, error } = await supabase.from("mailboxes").select("id, address, created_at, password_enc, subscription_id, client_id, disabled_at").order("created_at", { ascending: true });
     if (error) return { ok: false, error: dbMessage(error.message) };
     const rows = data ?? [];
@@ -97,6 +99,7 @@ export async function listMailboxes(subscriptionId: string): Promise<MailboxList
       webmail: cfg.webmail,
       client_name,
       programs,
+      renews_at,
       sub_active,
       keep_days: MAILBOX_KEEP_DAYS,
       phone,
