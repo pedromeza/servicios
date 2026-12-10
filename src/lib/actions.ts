@@ -1057,11 +1057,23 @@ export async function sendReminders(subscriptionIds: string[]): Promise<{ result
       plataforma: c.platform ?? "nuestra tienda",
       whatsapp: settings.whatsapp || "nuestro WhatsApp",
     };
-    // Con Mercado Pago conectado, el botón del correo lleva al link de pago de esa suscripción.
+    // Si ya generaste A MANO un link de pago vigente para esa suscripción, el botón del correo lleva a él.
+    // Mandar un recordatorio NO crea links: los links de Mercado Pago solo se generan con «Link de pago».
     let perSub = settings;
     if (mpConfigured() && c.price > 0) {
-      const link = await createPaymentLink({ subscription_id: id });
-      if (link.ok && link.url) perSub = { ...settings, payment_url: link.url, reminder_button: settings.reminder_button.replace(/mercado libre/i, "Mercado Pago") };
+      const prev = await supabase
+        .from("payment_links")
+        .select("url")
+        .eq("subscription_id", id)
+        .eq("status", "pending")
+        .eq("amount", c.price)
+        .gte("created_at", new Date(Date.now() - 30 * 86_400_000).toISOString())
+        .not("url", "is", null)
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      const url = prev.data?.url as string | undefined;
+      if (url) perSub = { ...settings, payment_url: url, reminder_button: settings.reminder_button.replace(/mercado libre/i, "Mercado Pago") };
     }
     const mail = reminderHtml(perSub, vars);
     const res = await sendEmail(c.emails, mail.subject, mail.html, mail.text);
