@@ -2,6 +2,7 @@
 
 import { X } from "lucide-react";
 import { useEffect, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { cn } from "@/lib/cn";
 
 export function Dialog({
@@ -31,8 +32,10 @@ export function Dialog({
     };
   }, [open, onClose]);
 
-  if (!open) return null;
-  return (
+  if (!open || typeof document === "undefined") return null;
+  // Se dibuja directo en <body>: si quedara dentro de una tabla o de un contenedor con transparencia o
+  // desplazamiento (p. ej. la fila de acciones), heredaría su opacidad y en el teléfono saldría recortado.
+  return createPortal(
     <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4">
       <div className="absolute inset-0 bg-navy-950/60 backdrop-blur-sm" onClick={onClose} />
       <div
@@ -60,7 +63,8 @@ export function Dialog({
         </div>
         <div className="px-6 py-5">{children}</div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

@@ -155,7 +155,7 @@ export function PayLinkButton({
           <div className="space-y-4">
             <div className="grid gap-4 sm:grid-cols-2">
               <Field label="Precio a cobrar" hint={samePrice ? "El mismo precio que tiene la suscripción." : `Antes: ${fmtMoney(renewal.price, renewal.currency)}.`}>
-                <Input type="number" min={1} step="0.01" inputMode="decimal" value={price} onChange={(ev) => setPrice(ev.target.value)} placeholder="0.00" autoFocus />
+                <Input type="number" min={1} step="0.01" inputMode="decimal" value={price} onChange={(ev) => setPrice(ev.target.value)} placeholder="0.00" />
               </Field>
               <Field label="Renovar por" hint={`${sameTerm ? "El mismo plazo que tenía." : "Plazo distinto al anterior."} Nueva renovación: ${fmtDate(nextDate)}.`}>
                 <TermSelect name="pay_months" value={months} onChange={setMonths} />
